@@ -17,7 +17,7 @@ import time
 import webbrowser
 from datetime import datetime
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import __author__, __version__, agent_doctor
@@ -45,6 +45,8 @@ class App:
         self.batch_pending: dict | None = None
         self.job: BatchJob | None = None
         self.last_export: Path | None = None
+        # คำสั่งส่วนใหญ่ทำทีละคำสั่ง (กันกดปิดสิทธิซ้อนกัน) — เฉพาะคำสั่งอ่านสถานะ/งานที่รอนาน ทำคู่ขนานได้
+        self.lock = threading.RLock()
 
     # ---------- actions ----------
     def status(self, _body: dict) -> dict:
@@ -358,6 +360,8 @@ class App:
         self._reload()
         return {"url": self.s.agent_url, **self.agent_status({})}
 
+    # ไม่ต้องรอคิว: อ่านสถานะ / รอหน้าต่างยืนยันสิทธิ์ Administrator ของ Windows (ไม่ให้หน้าจอค้าง)
+    PARALLEL = frozenset({"status", "agent_status", "agent_diag", "agent_fix", "agent_fix_result", "batch_status"})
     ROUTES = {"agent_status": agent_status, "agent_read": agent_read, "agent_latest": agent_latest,
               "agent_diag": agent_diag, "agent_fix": agent_fix, "agent_fix_result": agent_fix_result,
               "agent_close": agent_close, "agent_save_url": agent_save_url,
@@ -424,7 +428,12 @@ def make_handler(app: App, port: int):
                 body = json.loads(self.rfile.read(n) or b"{}") if n else {}
                 if not isinstance(body, dict):
                     return self._json(400, {"error": "รูปแบบข้อมูลไม่ถูกต้อง"})
-                self._json(200, fn(app, body))
+                if name in App.PARALLEL:
+                    out = fn(app, body)
+                else:
+                    with app.lock:
+                        out = fn(app, body)
+                self._json(200, out)
             except (SRMError, EndpointError, ValidationError, AgentError) as e:
                 self._json(400, {"error": str(e), "detail": getattr(e, "body", None)})
             except Exception as e:  # noqa: BLE001
@@ -476,7 +485,8 @@ def serve(settings: Settings, port: int = 8765, open_browser: bool = True, windo
     httpd = None
     for p in range(port, port + 20):  # ถ้า port ไม่ว่างให้ลองตัวถัดไป
         try:
-            httpd = HTTPServer(("127.0.0.1", p), make_handler(app, p))
+            httpd = ThreadingHTTPServer(("127.0.0.1", p), make_handler(app, p))
+            httpd.daemon_threads = True
             port = p
             break
         except OSError:

@@ -103,6 +103,12 @@ function Start-Agent($svc) {
   return $true
 }
 
+# ข้อผิดพลาดที่ไม่คาดคิด: บันทึกผลให้โปรแกรมเห็น ไม่ปิดหน้าต่างเงียบ ๆ
+trap {
+  Say ('ผิดพลาด: ' + $_.Exception.Message)
+  Finish $false ('ทำไม่สำเร็จ: ' + $_.Exception.Message + ' — ดู log ที่ ' + $LogFile) $null
+}
+
 # ---------- หาโฟลเดอร์ Agent ----------
 if (-not $AgentDir) { $AgentDir = Find-AgentDir }
 if (-not $AgentDir -or -not (Test-Path (Join-Path $AgentDir 'secureagent.jar'))) {

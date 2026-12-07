@@ -82,3 +82,47 @@ def test_web_agent_diag_saves_dir(tmp_path, monkeypatch):
     with pytest.raises(ValidationError):
         app.agent_diag({"dir": "C:\\x & calc"})
     monkeypatch.delenv("AGENT_DIR", raising=False)
+
+
+def test_exe_dir_parsing():
+    assert ad._exe_dir('"C:\\Users\\a\\Desktop\\พัฒนา โปรแกรม\\secureagent-1.2.4\\NHSOSecureSmartCardAgent.exe"').endswith("secureagent-1.2.4")
+    assert ad._exe_dir("C:\\NHSOSecureSmartCardAgent\\NHSOSecureSmartCardAgent.exe //RS//x").endswith("NHSOSecureSmartCardAgent")
+    assert ad._exe_dir("") == ""
+
+
+def test_service_info_prefers_powershell(monkeypatch):
+    monkeypatch.setattr(ad, "IS_WINDOWS", True)
+    monkeypatch.setattr(ad, "_service_via_powershell",
+                        lambda: ("RUNNING", '"C:\\เดสก์ท็อป\\agent\\NHSOSecureSmartCardAgent.exe"'))
+    info = ad.service_info()
+    assert info["state"] == "RUNNING" and info["installed"] and "agent" in info["dir"]
+
+
+def test_parallel_routes_not_blocked_by_lock(tmp_path, monkeypatch):
+    """ระหว่างรอหน้าต่างยืนยันสิทธิ์ (agent_fix) หรือคำสั่งอื่นค้าง หน้าจอยังอ่านสถานะได้"""
+    import json
+    import threading
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    from nhso_right_check.config import Settings
+    from nhso_right_check.web import App, make_handler
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("NHSO_ENV=test\n", encoding="utf-8")
+    app = App(Settings.load(tmp_path / ".env"))
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, 0))
+    port = httpd.server_address[1]
+    httpd.RequestHandlerClass = make_handler(app, port)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def call(name):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/{name}", data=b"{}", method="POST",
+                                     headers={"Content-Type": "application/json", "X-Session": app.session})
+        return json.loads(urllib.request.urlopen(req, timeout=3).read())
+    try:
+        app.lock.acquire()          # จำลองคำสั่งที่ค้างอยู่ (เช่น ปิดสิทธิ)
+        assert call("status")["version"]
+        assert "result" in call("agent_fix_result")
+        app.lock.release()
+        assert call("rights")["rights"]
+    finally:
+        httpd.shutdown()

@@ -107,6 +107,7 @@ h3.sec small{font:12px var(--mono);color:var(--mute);font-weight:400}
   input,select,textarea,.card,.drop,.bar,.stats span{background:#182a4a;color:var(--ink)}
   .note-quota{background:#3a3016}
   pre{background:#0f1d36}.tabs button:hover,.btn:hover{background:#1d3358}
+  .pill.y,.pill.n,.pill.d,.pill.w{color:#13233f}
   th,.status{background:#16294a}.card.ok>header{background:#1b4a6b}.card.err>header{background:#5a2a20}.card.dry>header{background:#56441f}
 }
 </style>
@@ -513,6 +514,10 @@ $("#toBatch").onclick=e=>{e.preventDefault();go("batch")};
 /* 02 เสียบบัตร (NHSO Secure SmartCard Agent) */
 let AG=null;  // ผลอ่านบัตรล่าสุด (summary) — ล้างเมื่อกด "ล้างข้อมูลบนจอ"
 const nowLocal=()=>{const n=new Date();n.setMinutes(n.getMinutes()-n.getTimezoneOffset());return n.toISOString().slice(0,19)};
+/* วันที่จากบัตร (ปี พ.ศ. แบบ yyyymmdd เช่น 25080315) → 15 มี.ค. 2508 · เดือน/วัน 00 = ไม่ระบุ */
+const beDate=v=>{const m=/^(\d{4})(\d{2})(\d{2})$/.exec(String(v||""));if(!m)return v||"";
+  const M=["","ม.ค.","ก.พ.","มี.ค.","เม.ย.","พ.ค.","มิ.ย.","ก.ค.","ส.ค.","ก.ย.","ต.ค.","พ.ย.","ธ.ค."][+m[2]]||"";
+  return [+m[3]||"",M,m[1]].filter(Boolean).join(" ")};
 const hosp=h=>h&&(h.hcode||h.hname)?[h.hcode,h.hname].filter(Boolean).join(" "):"";
 async function agentPing(){
   try{const s=await api("agent_status");
@@ -532,7 +537,7 @@ async function agentRead(cardOnly,btn){
     const photo=r.image?`<img class="agphoto" alt="รูปหน้าบัตร" src="data:image/jpeg;base64,${esc(r.image)}">`:`<div class="agphoto empty">ไม่มีรูป</div>`;
     const info=(s.mainInscl?`<div class="big-code">${esc(s.mainInscl)} <span style="font-size:15px;font-family:var(--thai)">${esc(rt?rt.name:"")}</span></div>`+
        (rt?`<div style="margin:2px 0 10px"><span class="pill y">${esc(rt.groupId)}</span> กลุ่ม${esc(rt.groupName)}</div>`:""):"")+
-      kv({"ชื่อ":s.name,"เลขบัตร":fmtPid(s.pid).replace(/&[^;]+;/g,""),"เพศ":s.sex,"วันเกิด":s.birthDate,"อายุ":s.age,"เสียชีวิต":s.deathDate,
+      kv({"ชื่อ":s.name,"เลขบัตร":fmtPid(s.pid).replace(/&[^;]+;/g,""),"เพศ":s.sex,"วันเกิด":beDate(s.birthDate),"อายุ":s.age,"เสียชีวิต":s.deathDate,
           "สิทธิย่อย":s.subInscl,"หน่วยบริการประจำ":hosp(s.hospMainOp),"หน่วยปฐมภูมิ":hosp(s.hospSub),"หน่วยรับส่งต่อ":hosp(s.hospMain),
           "paidModel":s.paidModel,"เริ่ม–หมดอายุ":[s.startDateTime,s.expireDateTime].filter(Boolean).map(x=>thDate(x)).join(" → "),
           "เปลี่ยนแปลงสิทธิล่าสุด":thDate(s.transDate),"ตรวจเมื่อ":thDate(s.checkDate,1)});

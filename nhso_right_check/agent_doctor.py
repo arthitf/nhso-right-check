@@ -15,20 +15,44 @@ import re
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 SERVICE = "NHSOSecureSmartCardAgent"
 OLD_UPDATE = 400          # JRE 8 ที่ต่ำกว่า 8u400 (ก่อนปี 2024) ถือว่าเก่า เสี่ยงขึ้น PKIX
 IS_WINDOWS = os.name == "nt"
 
 
-def _run(cmd: list[str], timeout: int = 15) -> str:
+def _run(cmd: list[str], timeout: int = 15, encoding: str | None = None) -> str:
     kw = {"creationflags": 0x08000000} if IS_WINDOWS else {}   # CREATE_NO_WINDOW
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, errors="replace", **kw)
-        return r.stdout or ""
-    except (OSError, subprocess.SubprocessError):
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout, **kw)
+        return (r.stdout or b"").decode(encoding or ("oem" if IS_WINDOWS else "utf-8"), errors="replace")
+    except (OSError, subprocess.SubprocessError, LookupError):
         return ""
+
+
+def _service_via_powershell() -> tuple[str | None, str]:
+    """อ่าน service ผ่าน PowerShell เป็น UTF-8 — รองรับโฟลเดอร์ชื่อภาษาไทยบน Windows ทุกภาษา"""
+    ps = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+          f"$s=Get-CimInstance Win32_Service -Filter \"Name='{SERVICE}'\"; if($s){{$s.State+'|'+$s.PathName}}")
+    out = _run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], timeout=20, encoding="utf-8").strip()
+    if "|" not in out:
+        return None, ""
+    state, path = out.split("|", 1)
+    return (state.strip().upper() or None), path.strip()
+
+
+def _exe_dir(raw: str) -> str:
+    raw = raw.strip()
+    if not raw:
+        return ""
+    if raw.startswith('"'):
+        end = raw.find('"', 1)
+        exe = raw[1:end] if end > 0 else raw[1:]
+    else:
+        m = re.match(r"(?i)(.*?\.exe)", raw)
+        exe = m.group(1) if m else raw
+    return str(PureWindowsPath(exe).parent)
 
 
 def _is_agent_dir(p: Path | None) -> bool:
@@ -39,16 +63,13 @@ def service_info() -> dict:
     """สถานะ service และโฟลเดอร์ที่ติดตั้ง (จาก sc qc / sc query)"""
     if not IS_WINDOWS:
         return {"installed": False, "state": None, "dir": ""}
-    q = _run(["sc", "query", SERVICE])
-    m = re.search(r"STATE\s*:\s*\d+\s+(\w+)", q)
-    cfg = _run(["sc", "qc", SERVICE])
-    path = ""
-    m2 = re.search(r"BINARY_PATH_NAME\s*:\s*(.+)", cfg)
-    if m2:
-        raw = m2.group(1).strip()
-        exe = raw[1:raw.index('"', 1)] if raw.startswith('"') else (re.match(r"(?i)(.*?\.exe)", raw) or [None, raw])[1]
-        path = str(Path(exe).parent)
-    return {"installed": bool(m or path), "state": m.group(1) if m else None, "dir": path}
+    state, raw = _service_via_powershell()
+    if state is None:   # สำรอง: sc.exe (ชื่อโฟลเดอร์ภาษาไทยอาจอ่านไม่ได้บน Windows ภาษาอังกฤษ)
+        m = re.search(r"STATE\s*:\s*\d+\s+(\w+)", _run(["sc", "query", SERVICE]))
+        m2 = re.search(r"BINARY_PATH_NAME\s*:\s*(.+)", _run(["sc", "qc", SERVICE]))
+        state, raw = (m.group(1) if m else None), (m2.group(1) if m2 else "")
+    path = _exe_dir(raw)
+    return {"installed": bool(state or path), "state": state, "dir": path}
 
 
 def find_agent_dir(hint: str = "", svc: dict | None = None) -> Path | None:
@@ -168,7 +189,10 @@ def launch(mode: str, agent_dir: str = "") -> dict:
     cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
            f"try {{ Start-Process -FilePath powershell.exe -Verb RunAs -ArgumentList {q(args)}; exit 0 }} catch {{ exit 5 }}"]
     kw = {"creationflags": 0x08000000}
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, **kw)
+    try:   # รอจนผู้ใช้ตอบหน้าต่างยืนยันสิทธิ์ของ Windows
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300, errors="replace", **kw)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("ไม่ได้ตอบหน้าต่างยืนยันสิทธิ์ Administrator ภายใน 5 นาที — กดซ่อมอีกครั้ง") from None
     if r.returncode == 5:
         raise RuntimeError("ไม่ได้รับสิทธิ์ Administrator (กดยกเลิกที่หน้าต่างยืนยันของ Windows)")
     if r.returncode != 0:
