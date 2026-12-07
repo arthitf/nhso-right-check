@@ -30,9 +30,13 @@ git push -u origin main
 
 ## ค. สร้างไฟล์โปรแกรม Windows / Mac / Linux อัตโนมัติ
 
-1. ไปที่ **Releases → Draft a new release**
-2. ตั้ง Tag เป็น `v0.7.1` แล้วกด **Publish release**
-3. รอประมาณ 5–10 นาที (ดูความคืบหน้าได้ที่แท็บ **Actions**) เสร็จแล้วไฟล์เหล่านี้จะถูกแนบไว้ใน Release
+**ไม่ต้องสร้าง tag เอง** — ออก Release อัตโนมัติตามเลขเวอร์ชัน
+
+1. แก้เลข `__version__` ใน `nhso_right_check/__init__.py` (และเพิ่มหัวข้อรุ่นนั้นใน `CHANGELOG.md`) แล้ว push ขึ้น `main`
+2. ถ้ายังไม่มี Release รุ่นนั้น Actions จะ build ครบ 3 OS แล้วออก Release `v<เลขเวอร์ชัน>` ให้เอง (ประมาณ 5–10 นาที ดูได้ที่แท็บ **Actions**) — push โดยไม่เปลี่ยนเลขเวอร์ชันจะไม่ build ซ้ำ
+3. ลิงก์ดาวน์โหลดถาวร ชี้รุ่นล่าสุดเสมอ: `https://github.com/arthitf/nhso-right-check/releases/latest/download/<ชื่อไฟล์>` (ปุ่มดาวน์โหลดในคู่มือใช้ลิงก์นี้)
+
+ยังสร้าง Release เองได้เหมือนเดิม (Releases → Draft a new release → tag `v…` → Publish) ไฟล์ที่ได้:
 
 | ไฟล์ | สำหรับ |
 |---|---|

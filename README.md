@@ -128,7 +128,7 @@ pip install -r requirements.txt pyinstaller
 python build.py        # ได้ dist/nhso-right-check(.exe) ของ OS ที่รัน
 ```
 
-หรือสร้าง tag `v*` บน GitHub แล้ว Actions (`release.yml`) จะ build ครบ 3 OS แล้วแนบเข้า Release ให้
+ออก Release อัตโนมัติ: แก้เลข `__version__` ใน `nhso_right_check/__init__.py` แล้ว push ขึ้น `main` — Actions (`release.yml`) จะ build ครบ 3 OS แล้วออก Release `v<เวอร์ชัน>` ให้เอง ไม่ต้องสร้าง tag (ลิงก์ `releases/latest/download/<ไฟล์>` ชี้รุ่นล่าสุดเสมอ)
 
 ## พัฒนา
 

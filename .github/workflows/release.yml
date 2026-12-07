@@ -1,21 +1,81 @@
 name: Release
 
-# สร้างไฟล์โปรแกรม Windows / macOS (Apple Silicon M1 ขึ้นไป) / Linux
-# วิธีใช้: Releases → Draft a new release → ตั้ง tag เช่น v0.2.0 → Publish
-# หรือ push tag:  git tag v0.2.0 && git push origin v0.2.0
+# ออก Release อัตโนมัติ — ไม่ต้องสร้าง tag เอง
+#   แก้เลข __version__ ใน nhso_right_check/__init__.py แล้ว push ขึ้น main
+#   → ถ้ายังไม่มี Release v<เลขนั้น> ระบบจะ build Windows / macOS (M1 ขึ้นไป) / Linux แล้วออก Release ให้เอง
+#   push โดยไม่เปลี่ยนเลขเวอร์ชัน = ไม่ build ใหม่ (Release เดิมคงอยู่)
+#   ลิงก์ดาวน์โหลดถาวร: https://github.com/<repo>/releases/latest/download/<ไฟล์> ชี้รุ่นล่าสุดเสมอ
+# ยังสร้าง tag v* เองได้เหมือนเดิม และกด Run workflow (workflow_dispatch) เพื่อ build ทดสอบได้
 on:
   push:
     tags: ["v*"]
     branches: [main]
-    # build ทดสอบเมื่อไฟล์ที่เกี่ยวกับการ build เปลี่ยน (แนบเข้า Release เฉพาะตอนสร้าง tag)
-    paths: ["build.py", "launcher.py", "assets/**", "installer/**", ".github/workflows/release.yml"]
+    paths: ["nhso_right_check/**", "build.py", "launcher.py", "assets/**", "installer/**",
+            "requirements.txt", "CHANGELOG.md", ".github/workflows/release.yml"]
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  # อ่านเลขเวอร์ชัน → ถ้ายังไม่มี Release รุ่นนี้ สร้างแบบร่างไว้ก่อน (เผยแพร่หลังแนบไฟล์ครบ)
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      release: ${{ steps.v.outputs.release }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            T="$GITHUB_REF_NAME"
+          else
+            V=$(python3 -c "import re;print(re.search(r'__version__\s*=\s*\"([^\"]+)\"',open('nhso_right_check/__init__.py',encoding='utf-8').read()).group(1))")
+            T="v$V"
+          fi
+          echo "tag=$T" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" != refs/tags/* ]] && gh release view "$T" --json isDraft --jq '.isDraft' 2>/dev/null | grep -q false; then
+            echo "มี Release $T แล้ว — ไม่ build ซ้ำ (เปลี่ยนเลข __version__ เพื่อออกรุ่นใหม่)"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Release notes (จาก CHANGELOG.md)
+        if: steps.v.outputs.release == 'true'
+        shell: bash
+        run: |
+          T="${{ steps.v.outputs.tag }}"
+          python3 - "$T" > notes.md <<'PY'
+          import re, sys
+          tag = sys.argv[1]
+          try:
+              text = open("CHANGELOG.md", encoding="utf-8").read()
+              m = re.search(r"^## " + re.escape(tag) + r"\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
+              body = m.group(1).strip() if m else ""
+          except OSError:
+              body = ""
+          print(body or "ดูการเปลี่ยนแปลงใน CHANGELOG.md")
+          print()
+          print("**ดาวน์โหลด:** Windows ใช้ `nhso-right-check-windows-setup.exe` (ตัวติดตั้ง) หรือ `nhso-right-check-windows-x64.zip` (portable) · macOS (M1 ขึ้นไป) · Linux")
+          PY
+          cat notes.md
+          if ! gh release view "$T" >/dev/null 2>&1; then
+            gh release create "$T" --draft --target "$GITHUB_SHA" --title "ตรวจสอบสิทธิ สปสช. $T" --notes-file notes.md
+          fi
+
   build:
+    needs: version
+    if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -65,7 +125,7 @@ jobs:
         shell: pwsh
         run: |
           choco install innosetup -y --no-progress
-          $v = "${{ github.ref_name }}" -replace '^v',''
+          $v = "${{ needs.version.outputs.tag }}" -replace '^v',''
           if ($v -notmatch '^\d') { $v = "0.0.0-dev" }
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" installer\nhso-right-check.iss
           Copy-Item "dist\nhso-right-check-setup-$v.exe" "nhso-right-check-windows-setup.exe"
@@ -77,10 +137,22 @@ jobs:
             nhso-right-check-windows-setup.exe
           if-no-files-found: ignore
       - name: Attach to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          fail_on_unmatched_files: false
-          files: |
-            ${{ matrix.asset }}.zip
-            nhso-right-check-windows-setup.exe
+        if: needs.version.outputs.release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          F="${{ matrix.asset }}.zip"
+          [ -f nhso-right-check-windows-setup.exe ] && F="$F nhso-right-check-windows-setup.exe"
+          gh release upload "${{ needs.version.outputs.tag }}" $F --clobber
+
+  # แนบไฟล์ครบทุกเครื่องแล้ว จึงเผยแพร่ (ลิงก์ releases/latest ชี้รุ่นใหม่ตอนนี้)
+  publish:
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Publish release
+        run: gh release edit "${{ needs.version.outputs.tag }}" --repo "${{ github.repository }}" --draft=false --latest
